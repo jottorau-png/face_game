@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>움켜쥐어 얼굴 부위 없애기 게임!</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1a1a1a;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            font-family: 'Malgun Gothic', sans-serif;
+            overflow: hidden;
+            color: white;
+        }
+
+        #main-layout {
+            display: flex;
+            gap: 20px;
+            align-items: flex-start;
+        }
+
+        /* 거울 모드로 화면과 내부 좌표계를 일치시킵니다. */
+        #game-container {
+            position: relative;
+            width: 640px;
+            height: 480px;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #000;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            transform: scaleX(-1); 
+        }
+
+        #webcam {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        #output-canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+        }
+
+        #sticker-layer {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            z-index: 3;
+            pointer-events: none;
+        }
+
+        .face-sticker {
+            position: absolute;
+            transform: translate(-50%, -50%);
+            display: none;
+            object-fit: contain;
+            backface-visibility: hidden;
+        }
+
+        /* 현재 타겟팅된 스티커 강조 효과 */
+        .active-target {
+            filter: drop-shadow(0 0 15px #ffeb3b) contrast(1.1);
+        }
+
+        /* 사라질 때의 이펙트 애니메이션 */
+        .pop-effect {
+            animation: popOut 0.4s forwards ease-out;
+        }
+
+        @keyframes popOut {
+            0% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+            50% { transform: translate(-50%, -50%) scale(1.5); opacity: 0.5; }
+            100% { transform: translate(-50%, -50%) scale(0); opacity: 0; }
+        }
+
+        /* 가이드 텍스트 UI 영역 */
+        #ui-layer {
+            position: absolute;
+            top: 15px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+        }
+
+        #mission-bar {
+            background: rgba(0, 0, 0, 0.85);
+            padding: 10px 24px;
+            border-radius: 25px;
+            font-size: 18px;
+            font-weight: bold;
+            color: #ffeb3b;
+            border: 2px solid #ffeb3b;
+            text-align: center;
+            min-width: 340px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+        }
+
+        /* 우측 스코어보드 패널 */
+        #scoreboard {
+            width: 240px;
+            background: rgba(40, 40, 40, 0.9);
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+
+        .board-section {
+            border-bottom: 1px solid #444;
+            padding-bottom: 10px;
+        }
+        .board-section:last-child { border: none; }
+
+        .timer-title { font-size: 14px; color: #aaa; margin-bottom: 5px; }
+        #timer { font-size: 38px; font-weight: bold; color: #ff4757; text-align: center; }
+
+        .score-title { font-size: 16px; font-weight: bold; color: #2ed573; margin-bottom: 10px; }
+        
+        .order-item {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            font-size: 15px;
+            padding: 8px;
+            border-radius: 6px;
+            background: rgba(255,255,255,0.05);
+        }
+        .order-item.current {
+            background: rgba(255, 235, 59, 0.2);
+            border: 1px solid #ffeb3b;
+            font-weight: bold;
+        }
+        .order-item.clear {
+            text-decoration: line-through;
+            color: #888;
+            background: rgba(46, 213, 115, 0.1);
+        }
+
+        #reset-btn {
+            width: 100%;
+            padding: 12px;
+            font-size: 16px;
+            font-weight: bold;
+            background-color: #2ed573;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        #reset-btn:hover { background-color: #26af5f; }
+
+        /* 대성공 레이어 */
+        #game-over-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85);
+            z-index: 9;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            transform: scaleX(-1); 
+        }
+
+        #game-over-text {
+            font-size: 44px;
+            font-weight: bold;
+            color: #2ed573;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="mission-bar">카메라 준비 중... 잠시만 기다려주세요.</div>
+    </div>
+
+    <div id="main-layout">
+        <div id="game-container">
+            <video id="webcam" autoplay playsinline></video>
+            <canvas id="output-canvas" width="640" height="480"></canvas>
+            
+            <div id="game-over-screen">
+                <div id="game-over-text">🎉 모두 대성공!</div>
+                <div style="color: #aaa; font-size: 16px;">얼굴 부위를 순서대로 전부 없앴습니다!</div>
+            </div>
+
+            <div id="sticker-layer"></div>
+        </div>
+
+        <div id="scoreboard">
+            <div class="board-section">
+                <div class="timer-title">⏱️ 소요 시간</div>
+                <div id="timer">0초</div>
+            </div>
+            <div class="board-section">
+                <div class="score-title">✊ 주먹 쥐어 없앨 순서</div>
+                <div id="step-eyes" class="order-item"><span>1. 👀 눈 지우기</span><span class="status">대기</span></div>
+                <div id="step-nose" class="order-item"><span>2. 👃 코 지우기</span><span class="status">대기</span></div>
+                <div id="step-mouth" class="order-item"><span>3. 👄 입 지우기</span><span class="status">대기</span></div>
+                <div id="step-ears" class="order-item"><span>4. 👂 귀 지우기 (양쪽)</span><span class="status">대기</span></div>
+            </div>
+            <button id="reset-btn" onclick="startGame()">게임 시작 / 리셋</button>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('output-canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const stickerLayer = document.getElementById('sticker-layer');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        const missionBar = document.getElementById('mission-bar');
+        
+        const orderSequence = ['eyes', 'nose', 'mouth', 'ears'];
+        const koreanNames = { eyes: '눈 👀', nose: '코 👃', mouth: '입 👄', ears: '귀 👂' };
+        let currentStepIndex = 0; 
+
+        let isTouchLocked = false;
+        const LOCK_DELAY_TIME = 1000; 
+
+        let stickersData = []; 
+        let handLandmarks = [];
+
+        let elapsedSeconds = 0;
+        let gameTimer = null;
+        let isGameActive = false;
+
+        // 세부 비율 및 랜드마크 갱신 매핑 스펙
+        // 1. 눈: 두 눈 사이 및 코png 기준 중앙 정렬을 위해 미간 밑 중심부 랜드마크 6번 지정
+        // 2. 입: 기존 크기 대비 200% 확대 (w: 50 -> 100, 충돌반경 r: 20 -> 40)
+        // 3. 귀: 기존 크기 대비 90% 축소 (w: 85 -> 76, 충돌반경 r: 45 -> 38)
+        const faceMappingSpec = [
+            { type: 'eyes', src: '눈.png', w: 180, r: 60, idx: 6 },       
+            { type: 'nose', src: '코2.png', w: 60, r: 25, idx: 4 },        
+            { type: 'mouth', src: '입.png', w: 100, r: 40, idx: 17 },       
+            { type: 'ears', src: '왼쪽귀.png', w: 76, r: 38, idx: 234 },   
+            { type: 'ears', src: '오른쪽귀.png', w: 76, r: 38, idx: 454 }  
+        ];
+
+        function createStickers() {
+            stickerLayer.innerHTML = '';
+            stickersData = [];
+
+            faceMappingSpec.forEach((spec, index) => {
+                const imgEl = document.createElement('img');
+                imgEl.src = spec.src;
+                imgEl.className = 'face-sticker';
+                imgEl.style.width = spec.w + 'px';
+                stickerLayer.appendChild(imgEl);
+
+                stickersData.push({
+                    id: index,
+                    element: imgEl,
+                    type: spec.type,
+                    radius: spec.r,
+                    landmarkIdx: spec.idx,
+                    isCaught: false,
+                    x: 0, y: 0
+                });
+            });
+        }
+
+        // --- Mediapipe 인스턴스 초기화 ---
+        const faceMesh = new FaceMesh({ 
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}` 
+        });
+        faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+
+        const hands = new Hands({ 
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` 
+        });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+
+        faceMesh.onResults((results) => {
+            if (!isGameActive) return;
+
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                const landmarks = results.multiFaceLandmarks[0];
+                const cw = canvasElement.width;
+                const ch = canvasElement.height;
+                const currentTargetType = orderSequence[currentStepIndex];
+
+                stickersData.forEach(sticker => {
+                    if (sticker.isCaught) return;
+
+                    const lm = landmarks[sticker.landmarkIdx];
+                    sticker.x = lm.x * cw;
+                    sticker.y = lm.y * ch;
+
+                    sticker.element.style.left = sticker.x + 'px';
+                    sticker.element.style.top = sticker.y + 'px';
+                    sticker.element.style.display = 'block';
+
+                    if (sticker.type === currentTargetType && !isTouchLocked) {
+                        sticker.element.classList.add('active-target');
+                    } else {
+                        sticker.element.classList.remove('active-target');
+                    }
+                });
+
+                checkCollisions();
+            } else {
+                stickersData.forEach(s => { if (!s.isCaught) s.element.style.display = 'none'; });
+            }
+        });
+
+        hands.onResults((results) => {
+            if (!isGameActive) return;
+            handLandmarks = results.multiHandLandmarks || [];
+        });
+
+        function checkCollisions() {
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            if (handLandmarks.length === 0) return;
+
+            const cw = canvasElement.width;
+            const ch = canvasElement.height;
+            const currentTargetType = orderSequence[currentStepIndex];
+
+            for (const landmarks of handLandmarks) {
+                const baseJoint = landmarks[9];
+                const tips = [4, 8, 12, 16, 20];
+                
+                let totalDistance = 0;
+                tips.forEach(idx => {
+                    totalDistance += Math.hypot(landmarks[idx].x - baseJoint.x, landmarks[idx].y - baseJoint.y);
+                });
+                const avgDistance = totalDistance / 5;
+                const isGrabbed = avgDistance < 0.13;
+
+                // 손가락 추적 시각화 드로잉
+                const fingerJoints = [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]];
+                canvasCtx.save();
+                canvasCtx.strokeStyle = isGrabbed ? '#ff5722' : '#00bcd4';
+                canvasCtx.lineWidth = isGrabbed ? 6 : 4;
+                canvasCtx.lineCap = 'round';
+
+                fingerJoints.forEach(joint => {
+                    canvasCtx.beginPath();
+                    canvasCtx.moveTo(landmarks[joint[0]].x * cw, landmarks[joint[0]].y * ch);
+                    for (let i = 1; i < joint.length; i++) {
+                        canvasCtx.lineTo(landmarks[joint[i]].x * cw, landmarks[joint[i]].y * ch);
+                    }
+                    canvasCtx.stroke();
+                });
+
+                if (isGrabbed) {
+                    tips.forEach(idx => {
+                        canvasCtx.beginPath();
+                        canvasCtx.arc(landmarks[idx].x * cw, landmarks[idx].y * ch, 8, 0, Math.PI * 2);
+                        canvasCtx.fillStyle = '#ffeb3b';
+                        canvasCtx.fill();
+                    });
+                }
+                canvasCtx.restore();
+
+                if (isTouchLocked) return;
+
+                const fx = landmarks[8].x * cw;
+                const fy = landmarks[8].y * ch;
+
+                stickersData.forEach(sticker => {
+                    if (sticker.isCaught) return;
+
+                    if (sticker.type === currentTargetType) {
+                        const dist = Math.hypot(fx - sticker.x, fy - sticker.y);
+                        
+                        if (dist < sticker.radius && isGrabbed) {
+                            sticker.isCaught = true;
+                            sticker.element.classList.remove('active-target');
+                            sticker.element.classList.add('pop-effect');
+
+                            triggerTouchLock(); 
+                        }
+                    }
+                });
+            }
+        }
+
+        function triggerTouchLock() {
+            isTouchLocked = true;
+            const currentTargetType = orderSequence[currentStepIndex];
+            const remainingStickers = stickersData.filter(s => s.type === currentTargetType && !s.isCaught);
+
+            if (remainingStickers.length === 0) {
+                currentStepIndex++;
+                if (currentStepIndex >= orderSequence.length) {
+                    setTimeout(() => { endGame(true); }, 500);
+                    return;
+                }
+            }
+
+            missionBar.innerHTML = `⏱️ 미션 성공! 다음 부위 준비 중 (1초)...`;
+            missionBar.style.color = '#ff4757';
+            missionBar.style.borderColor = '#ff4757';
+
+            setTimeout(() => {
+                if (!isGameActive) return;
+                isTouchLocked = false;
+                updateScoreboardUI();
+            }, LOCK_DELAY_TIME);
+        }
+
+        function updateScoreboardUI() {
+            missionBar.style.color = '#ffeb3b';
+            missionBar.style.borderColor = '#ffeb3b';
+            missionBar.innerHTML = `✊ 다음 없앨 순서: <b>${koreanNames[orderSequence[currentStepIndex]]}</b>를 움켜쥐세요!`;
+
+            orderSequence.forEach((type, idx) => {
+                const row = document.getElementById(`step-${type}`);
+                const statusText = row.querySelector('.status');
+                
+                row.className = 'order-item';
+                if (idx < currentStepIndex) {
+                    row.classList.add('clear');
+                    statusText.textContent = '성공';
+                } else if (idx === currentStepIndex) {
+                    row.classList.add('current');
+                    statusText.textContent = isTouchLocked ? '잠금' : '★ 움켜쥐기!';
+                } else {
+                    statusText.textContent = '대기';
+                }
+            });
+        }
+
+        function startGame() {
+            clearInterval(gameTimer);
+            gameOverScreen.style.display = 'none';
+            
+            currentStepIndex = 0;
+            elapsedSeconds = 0;
+            isTouchLocked = false;
+            isGameActive = true;
+            
+            document.getElementById('timer').textContent = '0초';
+            createStickers(); 
+            updateScoreboardUI();
+
+            gameTimer = setInterval(() => {
+                elapsedSeconds++;
+                document.getElementById('timer').textContent = `${elapsedSeconds}초`;
+            }, 1000);
+        }
+
+        function endGame(isSuccess = false) {
+            isGameActive = false;
+            clearInterval(gameTimer);
+            stickersData.forEach(s => s.element.style.display = 'none');
+            
+            if (isSuccess) {
+                gameOverScreen.style.display = 'flex';
+                missionBar.innerHTML = `🏁 게임 성공! 소요 시간: ${elapsedSeconds}초`;
+            }
+        }
+
+        // 웹캠 가동 안전 파이프라인
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                try {
+                    await faceMesh.send({image: videoElement});
+                    if(isGameActive) {
+                        await hands.send({image: videoElement});
+                    }
+                } catch(e) {
+                    // 프레임 전송 일시적 준비 누락 에러 예방
+                }
+            },
+            width: 640, height: 480
+        });
+
+        camera.start().then(() => {
+            missionBar.innerHTML = "👉 [게임 시작 / 리셋] 버튼을 눌러주세요!";
+        }).catch(err => {
+            missionBar.innerHTML = "❌ 카메라 연결 실패. 웹캠 권한을 허용해 주세요.";
+            console.error(err);
+        });
+    </script>
+</body>
+</html>
